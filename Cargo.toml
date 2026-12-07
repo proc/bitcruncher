@@ -1,0 +1,61 @@
+[package]
+name = "bitcruncher"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1.0.104"
+axum = "0.7"
+base64 = "0.23.1"
+bytes = "1.12.2"
+dirs = "7.0.0"
+igd-next = { version = "0.18.0", features = ["aio_tokio"] }
+mimalloc = { version = "0.1.52", default-features = false }
+muda = "0.21.2"
+num-bigint = "0.5.1"
+parking_lot = "0.13.0"
+percent-encoding = "2.3.2"
+rand = { version = "0.8", features = ["small_rng"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls"] }
+rfd = "0.18.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha1 = "0.11.0"
+socket2 = "0.6.5"
+tao = "0.37.3"
+tokio = { version = "1.54.1", features = ["full"] }
+url = "2.5.9"
+wry = "0.57.3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL"] }
+
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.8.1"
+tray-icon = "0.26"
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_Console", "Win32_System_Threading", "Win32_System_IO", "Win32_System_Ioctl", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_UI_Shell", "Win32_Security"] }
+winreg = "0.56.0"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false
+strip = true
+
+[profile.dev]
+opt-level = 1
+
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = false
