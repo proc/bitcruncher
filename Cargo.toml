@@ -2,6 +2,7 @@
 name = "bitcruncher"
 version = "0.1.0"
 edition = "2021"
+publish = false # GitHub releases only; keeps `cargo release` from uploading to crates.io
 
 [dependencies]
 anyhow = "1.0.104"
