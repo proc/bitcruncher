@@ -23,6 +23,11 @@ dist\bitcruncher\bitcruncher.exe
 The app is a single `.exe`. It uses the WebView2 runtime, which ships with Windows 11 and current
 Windows 10; on a machine without it, install the Evergreen runtime from Microsoft.
 
+Releases: pushing a tag that matches the version in `Cargo.toml` (for example `v0.1.0`) runs
+`.github/workflows/release.yml`, which tests and builds on macOS and Windows and publishes a GitHub
+release with a universal macOS `.app` zip and a Windows x64 zip. Running the workflow manually
+builds the same zips as workflow artifacts without publishing.
+
 Headless / web-UI mode (same binary):
 
 ```bash

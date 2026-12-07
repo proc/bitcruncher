@@ -1,16 +1,27 @@
 #!/bin/bash
 # Build bitcruncher and package it as dist/bitcruncher.app
+#
+# UNIVERSAL=1 builds for both Apple silicon and Intel (needs both rustup targets) and also
+# writes dist/bitcruncher-<version>-macos-universal.zip; this is what the release workflow runs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 APP=dist/bitcruncher.app
 
-cargo build --release
+# Matches LSMinimumSystemVersion below.
+export MACOSX_DEPLOYMENT_TARGET=12.0
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/bitcruncher "$APP/Contents/MacOS/bitcruncher"
+if [ "${UNIVERSAL:-}" = 1 ]; then
+  cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+  lipo -create -output "$APP/Contents/MacOS/bitcruncher" \
+    target/aarch64-apple-darwin/release/bitcruncher target/x86_64-apple-darwin/release/bitcruncher
+else
+  cargo build --release
+  cp target/release/bitcruncher "$APP/Contents/MacOS/bitcruncher"
+fi
 
 # Icon: assets/icon.png (1024x1024, rendered from assets/icon.svg) -> .icns
 ICONSET=$(mktemp -d)/bitcruncher.iconset
@@ -84,3 +95,10 @@ plutil -lint "$APP/Contents/Info.plist" >/dev/null
 codesign --force --sign - "$APP" >/dev/null 2>&1 || echo "warning: codesign failed (app is unsigned)"
 
 echo "Built $APP ($(du -sh "$APP" | cut -f1))"
+
+if [ "${UNIVERSAL:-}" = 1 ]; then
+  ZIP=dist/bitcruncher-${VERSION}-macos-universal.zip
+  rm -f "$ZIP"
+  ditto -c -k --keepParent "$APP" "$ZIP" # ditto keeps the signature and symlinks intact
+  echo "Built $ZIP"
+fi

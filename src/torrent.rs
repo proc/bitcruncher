@@ -1147,7 +1147,8 @@ impl Torrent {
         if let Some(st) = self.storage.clone() {
             tokio::task::spawn_blocking(move || {
                 st.create_empty_files();
-                st.sync();
+                // Seeding only reads: give up write access so other programs can open the files.
+                st.release_writers(Duration::ZERO);
             });
         }
         for p in self.peers.values_mut() {
@@ -1430,6 +1431,13 @@ impl Torrent {
     fn tick(&mut self) {
         self.tick_n += 1;
         let now = Instant::now();
+        // A file that finished inside a still-downloading torrent stops receiving writes: drop
+        // its write access so other programs can open it (see disk::Handle).
+        if self.tick_n % 5 == 0 {
+            if let Some(st) = self.storage.clone() {
+                tokio::task::spawn_blocking(move || st.release_writers(Duration::from_secs(10)));
+            }
+        }
         // Rates (exponential moving average over ~4s).
         let (d, u) = (self.shared.downloaded.load(Ordering::Relaxed), self.shared.uploaded.load(Ordering::Relaxed));
         self.down_rate = self.down_rate * 0.6 + (d - self.last_down) as f64 * 0.4;

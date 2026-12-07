@@ -7,8 +7,19 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const MAX_OPEN: usize = 96;
+
+/// A cached handle. Write access is held only while a file is actually being written: on Windows
+/// a handle with write access makes every other program's open fail unless it explicitly shares
+/// writing, which media players, archivers and Explorer copies do not. Read-only handles (all a
+/// seed needs) let those opens succeed.
+struct Handle {
+    file: Arc<File>,
+    writable: bool,
+    last_write: Instant,
+}
 
 #[cfg(unix)]
 fn read_at(f: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
@@ -59,7 +70,7 @@ fn write_at(f: &File, mut data: &[u8], mut offset: u64) -> io::Result<()> {
 pub struct Storage {
     pub base: PathBuf,
     files: Vec<FileEntry>,
-    handles: Vec<Mutex<Option<Arc<File>>>>,
+    handles: Vec<Mutex<Option<Handle>>>,
     open: AtomicUsize,
 }
 
@@ -77,13 +88,18 @@ impl Storage {
         self.base.join(&self.files[i].path)
     }
 
-    fn file(&self, i: usize, create: bool) -> io::Result<Arc<File>> {
+    fn file(&self, i: usize, write: bool) -> io::Result<Arc<File>> {
         let mut g = self.handles[i].lock();
-        if let Some(f) = &*g {
-            return Ok(f.clone());
+        if let Some(h) = &mut *g {
+            if h.writable || !write {
+                if write {
+                    h.last_write = Instant::now();
+                }
+                return Ok(h.file.clone());
+            }
         }
         let path = self.path(i);
-        let f = if create {
+        let f = if write {
             if let Some(p) = path.parent() {
                 std::fs::create_dir_all(p)?;
             }
@@ -97,15 +113,31 @@ impl Storage {
             }
             f
         } else {
-            OpenOptions::new().read(true).write(true).open(&path).or_else(|_| File::open(&path))?
+            File::open(&path)?
         };
         let f = Arc::new(f);
-        *g = Some(f.clone());
+        // Replacing a read-only handle with a writable one does not add to the open count.
+        let fresh = g.replace(Handle { file: f.clone(), writable: write, last_write: Instant::now() }).is_none();
         drop(g);
-        if self.open.fetch_add(1, Ordering::Relaxed) >= MAX_OPEN {
+        if fresh && self.open.fetch_add(1, Ordering::Relaxed) >= MAX_OPEN {
             self.close_all_except(i);
         }
         Ok(f)
+    }
+
+    /// Drop write access to files that have not been written for `idle`; the next read reopens
+    /// them read-only. Files that are finished (or the whole torrent, when seeding) thus stop
+    /// blocking other programs from opening them.
+    pub fn release_writers(&self, idle: Duration) {
+        for h in &self.handles {
+            let mut g = h.lock();
+            if g.as_ref().is_some_and(|h| h.writable && h.last_write.elapsed() >= idle) {
+                if let Some(h) = g.take() {
+                    let _ = h.file.sync_data();
+                    self.open.fetch_sub(1, Ordering::Relaxed);
+                }
+            }
+        }
     }
 
     fn close_all_except(&self, keep: usize) {
@@ -174,15 +206,6 @@ impl Storage {
                     let _ = std::fs::create_dir_all(d);
                 }
                 let _ = OpenOptions::new().write(true).create(true).truncate(false).open(p);
-            }
-        }
-    }
-
-    pub fn sync(&self) {
-        for h in &self.handles {
-            let f = h.lock().clone();
-            if let Some(f) = f {
-                let _ = f.sync_data();
             }
         }
     }
@@ -261,4 +284,51 @@ pub fn check_all(storage: &Storage, info: &Info, job: &CheckJob) -> Bitfield {
         }
     });
     result.into_inner()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_access_is_released() {
+        let dir = std::env::temp_dir().join(format!("bitcruncher-disk-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = vec![
+            FileEntry { path: "a.bin".into(), length: 10, offset: 0 },
+            FileEntry { path: "b.bin".into(), length: 6, offset: 10 },
+        ];
+        let st = Storage { base: dir.clone(), handles: files.iter().map(|_| Mutex::new(None)).collect(), files, open: AtomicUsize::new(0) };
+        let writable = |i: usize| st.handles[i].lock().as_ref().map(|h| h.writable);
+
+        st.write(4, b"0123456789").unwrap(); // spans both files
+        assert_eq!((writable(0), writable(1)), (Some(true), Some(true)));
+        let mut buf = [0u8; 10];
+        st.read(4, &mut buf).unwrap();
+        assert_eq!(&buf, b"0123456789");
+        assert_eq!(writable(0), Some(true)); // reads reuse the writable handle
+
+        st.release_writers(Duration::from_secs(3600));
+        assert_eq!(writable(0), Some(true)); // recently written: kept
+        st.release_writers(Duration::ZERO);
+        assert_eq!((writable(0), writable(1)), (None, None));
+        assert_eq!(st.open.load(Ordering::Relaxed), 0);
+
+        st.read(4, &mut buf).unwrap();
+        assert_eq!(&buf, b"0123456789");
+        assert_eq!((writable(0), writable(1)), (Some(false), Some(false)));
+
+        // On Windows this is the open another program does: it refuses to share writing.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            OpenOptions::new().read(true).share_mode(1).open(st.path(0)).unwrap();
+        }
+
+        st.write(0, b"zz").unwrap(); // upgrades in place
+        assert_eq!(writable(0), Some(true));
+        assert_eq!(st.open.load(Ordering::Relaxed), 2);
+        st.close_all();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
